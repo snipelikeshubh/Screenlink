@@ -1,0 +1,61 @@
+name: Build ScreenLink.exe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Get the ScreenLink app from the website
+        shell: pwsh
+        run: |
+          $site = "https://screenlink.edgeone.dev"
+          New-Item -ItemType Directory -Force agent | Out-Null
+          foreach ($f in "screenlink_agent.py", "requirements.txt", "screenlink.ico") {
+            Invoke-WebRequest "$site/agent-src/$f" -OutFile "agent/$f" -UseBasicParsing
+          }
+          if (-not (Select-String -Path agent/screenlink_agent.py -Pattern 'VERSION = ' -Quiet)) {
+            Write-Error "agent-src/screenlink_agent.py is missing on the website. Upload the new EdgeOne zip first."; exit 1
+          }
+          [IO.File]::WriteAllText("agent/default_server.txt", $site)
+
+      - name: Install packages
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r agent/requirements.txt pyinstaller
+
+      - name: Build ScreenLink.exe
+        run: >
+          pyinstaller --noconfirm --clean --onefile --windowed
+          --name ScreenLink
+          --icon agent/screenlink.ico
+          --add-data "agent/default_server.txt;."
+          --add-data "agent/screenlink.ico;."
+          --collect-all aiortc --collect-all aioice --collect-all av --collect-all pylibsrtp
+          --collect-submodules websockets
+          --hidden-import pyautogui
+          agent/screenlink_agent.py
+
+      - name: Check that every part loads
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\ScreenLink.exe -ArgumentList "--selftest" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Write-Error "ScreenLink.exe self-test failed"; exit 1 }
+
+      - name: Publish the download
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="agent-$(date -u +%Y%m%d-%H%M)"
+          gh release create "$TAG" dist/ScreenLink.exe --repo "$GITHUB_REPOSITORY" \
+            --title "ScreenLink.exe ($TAG)" --latest \
+            --notes "Windows app for ScreenLink (https://screenlink.edgeone.dev)."
